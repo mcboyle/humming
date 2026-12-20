@@ -47,7 +47,7 @@ Full charts, setups, and software versions are in the [launch blog](https://vllm
 | **FP8** (e5m2) | SM89+ | • Symmetric INT1-4<br>• INT1-3 with dynamic zero point<br>• Arbitrary signed FP (kExp ≤ 5, kMan ≤ 2) |
 | **FP4** (e2m1) | SM100+ | • Symmetric INT1-3<br>• INT1-2 with dynamic zero point<br>• Arbitrary signed FP (kExp ≤ 2, kMan ≤ 1) |
 | **INT8** | SM75+ | • Symmetric INT1-8<br>• INT1-7 with dynamic zero point |
-| **INT4** | SM80+ | • Symmetric INT1-4<br>• INT1-3 with dynamic zero point |
+| **INT4** | SM75+ | • Symmetric INT1-4<br>• INT1-3 with dynamic zero point |
 
 On Blackwell (SM100/103/120/121), Humming also uses the hidden native `float4e0m3` and `float8e3m4` Tensor Core formats. SM103 (B300) has no INT8 UMMA, so INT8 there runs on the slower MMA path. The blog has a per-device chart of the [high-performance activation types](https://vllm.ai/blog/2026-10-21-humming#broad-device-support).
 
