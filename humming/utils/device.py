@@ -9,7 +9,11 @@ from types import ModuleType
 from filelock import FileLock
 
 import humming.utils.jit as jit_utils
-from humming.utils.cuda import find_all_cuda_paths, get_cuda_library_path
+from humming.utils.cuda import (
+    find_all_cuda_paths,
+    get_cuda_library_path,
+    get_linux_cuda_driver_link_args,
+)
 
 _extension: ModuleType | None = None
 
@@ -68,8 +72,10 @@ def build_device_info_extension(
         *[f"-I{path}" for path in _get_cuda_include_paths()],
     ]
     if cuda_library_dir is not None:
-        command.append(f"-L{cuda_library_dir}")
-    command.extend(["-Wl,--no-as-needed", "-lcuda", "-Wl,--as-needed", "-o", str(temporary_path)])
+        cuda_link_args = [f"-L{cuda_library_dir}", "-lcuda"]
+    else:
+        cuda_link_args = get_linux_cuda_driver_link_args(compiler)
+    command.extend(["-Wl,--no-as-needed", *cuda_link_args, "-Wl,--as-needed", "-o", str(temporary_path)])
     result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     if result.returncode != 0:
         raise RuntimeError(

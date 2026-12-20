@@ -1165,3 +1165,116 @@ def test_launcher_tma_cache_handles_shape_and_non_contiguous_inputs():
     assert not x_noncontig.is_contiguous()
     out_noncontig = layer(x_noncontig, tuning_config=tuning)
     torch.testing.assert_close(out_noncontig, out_first, atol=0.0, rtol=0.0)
+
+
+@pytest.mark.parametrize(
+    "compiler_hits,fallback_files,expected_suffix",
+    [
+        ({"libcuda.so": "libcuda.so"}, (), ["-lcuda"]),
+        ({}, ("libcuda.so.1",), ["-L{fallback}", "-l:libcuda.so.1"]),
+        ({}, ("libcuda.so", "libcuda.so.1"), ["-L{fallback}", "-lcuda"]),
+        ({"libcuda.so.1": "libcuda.so.1"}, (), ["-L{compiler_dir}", "-l:libcuda.so.1"]),
+        ({}, (), ["-lcuda"]),
+    ],
+    ids=["compiler-unversioned", "wsl2-versioned-only", "fallback-unversioned", "compiler-versioned", "none"],
+)
+def test_linux_cuda_driver_link_args_discovery(
+    tmp_path,
+    monkeypatch,
+    compiler_hits,
+    fallback_files,
+    expected_suffix,
+):
+    from humming.utils import cuda
+
+    compiler_dir = tmp_path / "compiler"
+    compiler_dir.mkdir()
+    fallback_dir = tmp_path / "wsl" / "lib"
+    fallback_dir.mkdir(parents=True)
+    for filename in fallback_files:
+        (fallback_dir / filename).touch()
+    for filename in compiler_hits.values():
+        (compiler_dir / filename).touch()
+
+    def fake_find(compiler, library_name):
+        assert compiler == "g++"
+        hit = compiler_hits.get(library_name)
+        return compiler_dir / hit if hit is not None else None
+
+    monkeypatch.setattr(cuda, "_find_compiler_library_path", fake_find)
+    monkeypatch.setattr(cuda, "_get_linux_cuda_driver_dirs", lambda: (fallback_dir,))
+
+    expected = [item.format(fallback=fallback_dir, compiler_dir=compiler_dir) for item in expected_suffix]
+    assert cuda.get_linux_cuda_driver_link_args("g++") == expected
+
+
+def test_build_device_info_extension_uses_cuda_driver_link_args(tmp_path, monkeypatch):
+    from humming.utils import device
+
+    commands = []
+    output = tmp_path / "_device_info.abi3.so"
+
+    def fake_run(command, **kwargs):
+        commands.append(command)
+        Path(command[-1]).write_bytes(b"fake-so")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(jit_utils, "IS_WINDOWS", False)
+    monkeypatch.setattr(device, "_get_cuda_include_paths", lambda: [str(tmp_path)])
+    monkeypatch.setattr(
+        device,
+        "get_linux_cuda_driver_link_args",
+        lambda compiler: ["-L/usr/lib/wsl/lib", "-l:libcuda.so.1"],
+    )
+    monkeypatch.setattr(device.subprocess, "run", fake_run)
+
+    device.build_device_info_extension(output, compiler="g++")
+    assert "-L/usr/lib/wsl/lib" in commands[0]
+    assert "-l:libcuda.so.1" in commands[0]
+    assert "-lcuda" not in commands[0]
+
+    explicit_lib_dir = tmp_path / "stubs"
+    device.build_device_info_extension(output, compiler="g++", cuda_library_dir=explicit_lib_dir)
+    assert f"-L{explicit_lib_dir}" in commands[1]
+    assert "-lcuda" in commands[1]
+    assert "-l:libcuda.so.1" not in commands[1]
+
+
+@pytest.mark.skipif(jit_utils.IS_WINDOWS, reason="requires Linux ELF linker")
+def test_linux_versioned_cuda_driver_link_records_soname(tmp_path):
+    compiler = jit_utils.get_cpp_compiler()
+    stub_source = tmp_path / "cuda_stub.c"
+    stub_source.write_text("int cuInit(unsigned int flags) { return 0; }\n", encoding="utf-8")
+    driver_lib = tmp_path / "libcuda.so.1"
+    subprocess.run(
+        ["cc", "-shared", "-fPIC", str(stub_source), "-Wl,-soname,libcuda.so.1", "-o", str(driver_lib)],
+        check=True,
+    )
+
+    consumer_source = tmp_path / "consumer.cpp"
+    consumer_source.write_text(
+        'extern "C" int cuInit(unsigned int);\nextern "C" int call_cu() { return cuInit(0); }\n',
+        encoding="utf-8",
+    )
+    consumer_lib = tmp_path / "libconsumer.so"
+    subprocess.run(
+        [
+            compiler,
+            "-shared",
+            "-fPIC",
+            str(consumer_source),
+            "-Wl,--no-as-needed",
+            f"-L{tmp_path}",
+            "-l:libcuda.so.1",
+            "-Wl,--as-needed",
+            "-o",
+            str(consumer_lib),
+        ],
+        check=True,
+    )
+    readelf = shutil.which("readelf")
+    if readelf is not None:
+        dynamic_output = subprocess.check_output([readelf, "-d", str(consumer_lib)], text=True)
+        assert "Shared library: [libcuda.so.1]" in dynamic_output
+        assert "RPATH" not in dynamic_output
+        assert "RUNPATH" not in dynamic_output

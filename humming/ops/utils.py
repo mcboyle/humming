@@ -15,7 +15,11 @@ from filelock import FileLock
 from torch._subclasses.fake_tensor import FakeTensor
 
 import humming.utils.jit as jit_utils
-from humming.utils.cuda import filter_cuda_paths, get_cuda_library_path
+from humming.utils.cuda import (
+    filter_cuda_paths,
+    get_cuda_library_path,
+    get_linux_cuda_driver_link_args,
+)
 
 _libs = {}
 _launcher_inited = False
@@ -233,7 +237,6 @@ def init_humming_launcher():
         )
 
         extra_cflags = ["-O3", f"-DUSE_TORCH_STABLE_API={int(USE_TORCH_STABLE_API)}"]
-        extra_ldflags = ["-lcuda", "-lc10_cuda", "-ltorch_cuda"]
         if jit_utils.IS_WINDOWS:
             extra_cflags = [
                 "/O2",
@@ -248,6 +251,8 @@ def init_humming_launcher():
                 "delayimp.lib",
                 "/DELAYLOAD:nvcuda.dll",
             ]
+        else:
+            extra_ldflags = [*get_linux_cuda_driver_link_args(), "-lc10_cuda", "-ltorch_cuda"]
         if USE_TORCH_STABLE_API:
             define_flag = "/D" if jit_utils.IS_WINDOWS else "-D"
             extra_cflags.append(f"{define_flag}TORCH_TARGET_VERSION=0x020B000000000000")

@@ -114,6 +114,63 @@ def get_cuda_library_path(name: str) -> Path:
     raise RuntimeError(f"Could not locate {name} in CUDA environment {root}")
 
 
+def _find_compiler_library_path(compiler: str, library_name: str) -> Path | None:
+    try:
+        result = subprocess.run(
+            [compiler, f"-print-file-name={library_name}"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    if result.returncode != 0:
+        return None
+    candidate = result.stdout.strip()
+    if not candidate or candidate == library_name:
+        return None
+    path = Path(candidate)
+    return path if path.is_file() else None
+
+
+def _get_linux_cuda_driver_dirs() -> tuple[Path, ...]:
+    multiarch_dir = (
+        Path("/usr/lib/aarch64-linux-gnu")
+        if jit_utils.get_native_arch() == "aarch64"
+        else Path("/usr/lib/x86_64-linux-gnu")
+    )
+    return (
+        Path("/usr/lib/wsl/lib"),
+        multiarch_dir,
+        Path("/usr/lib64"),
+        Path("/usr/lib"),
+    )
+
+
+def get_linux_cuda_driver_link_args(compiler: str | None = None) -> list[str]:
+    """Return linker arguments for the CUDA driver library on Linux.
+
+    On WSL2 and driver-only Linux hosts, ``libcuda.so.1`` may exist without an
+    unversioned ``libcuda.so`` symlink in the linker's default search paths.
+    """
+    compiler = compiler or jit_utils.get_cpp_compiler()
+    if _find_compiler_library_path(compiler, "libcuda.so") is not None:
+        return ["-lcuda"]
+
+    for directory in _get_linux_cuda_driver_dirs():
+        if (directory / "libcuda.so").is_file():
+            return [f"-L{directory}", "-lcuda"]
+        if (directory / "libcuda.so.1").is_file():
+            return [f"-L{directory}", "-l:libcuda.so.1"]
+
+    compiler_versioned_driver = _find_compiler_library_path(compiler, "libcuda.so.1")
+    if compiler_versioned_driver is not None:
+        return [f"-L{compiler_versioned_driver.parent}", "-l:libcuda.so.1"]
+
+    return ["-lcuda"]
+
+
 def _collect_binaries(root):
     result = {}
     for name in _COMMON_BINARIES:
